@@ -1,6 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useStore } from './store.js'
-import { AllSet, INTRO_COUNT, Intro, Invite, Purpose, Setup, Splash } from './onboarding.jsx'
+import { supabase } from './supabase.js'
+import { fetchProfile, getSession, savePurposes, signOut, toUser } from './account.js'
+import { AllSet, INTRO_COUNT, Intro, Invite, Loading, Purpose, Setup, SignIn, Splash } from './onboarding.jsx'
 import { Board, Home, NewBoard, PinDetail, Settings } from './board.jsx'
 import { ListComposer, NoteComposer, PollComposer, TicketComposer, PhotoPicker, StickerPicker } from './compose.jsx'
 import { RecapPlayer, Recaps } from './recap.jsx'
@@ -9,8 +11,46 @@ import { Activity, Friends } from './social.jsx'
 // A tiny screen stack instead of a router: go() pushes a screen, back() pops it.
 export default function App() {
   const [state, dispatch] = useStore()
-  const [stack, setStack] = useState(() => [state.onboarded ? { name: 'home' } : { name: 'splash' }])
+  const [session, setSession] = useState(null)
+  const [stack, setStack] = useState([{ name: 'loading' }])
   const route = stack[stack.length - 1]
+
+  // Decide where someone lands once we know who they are:
+  // signed in with a profile -> Home; signed in without one -> finish the profile; signed out -> splash.
+  const enter = (s, profile) => {
+    setSession(s)
+    if (s && profile) {
+      dispatch({ type: 'user', patch: toUser(profile, s.user.email) })
+      dispatch({ type: 'set', patch: { onboarded: true } })
+      setStack([{ name: 'home' }])
+    } else if (s) {
+      setStack([{ name: 'setup' }])
+    } else {
+      dispatch({ type: 'set', patch: { onboarded: false } })
+      setStack([{ name: 'splash' }])
+    }
+  }
+
+  useEffect(() => {
+    let alive = true
+    ;(async () => {
+      try {
+        const s = await getSession()
+        const profile = s ? await fetchProfile(s.user.id) : null
+        if (alive) enter(s, profile)
+      } catch {
+        if (alive) enter(null, null)
+      }
+    })()
+    // Signing out (here, or because the session ended) clears this device and goes back to the start.
+    const { data } = supabase.auth.onAuthStateChange((event) => {
+      if (event !== 'SIGNED_OUT') return
+      setSession(null)
+      dispatch({ type: 'reset' })
+      setStack([{ name: 'splash' }])
+    })
+    return () => { alive = false; data.subscription.unsubscribe() }
+  }, []) // eslint-disable-line
 
   const go = (name, params = {}, replace = false) =>
     setStack((s) => {
@@ -19,12 +59,24 @@ export default function App() {
       return [...(replace ? s.slice(0, -1) : s), { name, ...params }]
     })
   const back = () => setStack((s) => (s.length > 1 ? s.slice(0, -1) : [{ name: 'home' }]))
-  const finish = () => { dispatch({ type: 'set', patch: { onboarded: true } }); go('home') }
+  const finish = () => {
+    savePurposes(state.purposes).catch(() => {}) // nice to have; never blocks getting in
+    dispatch({ type: 'set', patch: { onboarded: true } })
+    go('home')
+  }
+  // The account and profile now exist: keep going through the rest of onboarding.
+  const created = (s, profile) => {
+    setSession(s)
+    dispatch({ type: 'user', patch: toUser(profile, s.user.email) })
+    go('purpose')
+  }
   const p = { state, dispatch, go, back }
 
   let screen
   switch (route.name) {
-    case 'splash': screen = <Splash onStart={() => go('intro', { i: 0 })} onHave={finish} />; break
+    case 'loading': screen = <Loading />; break
+    case 'splash': screen = <Splash onStart={() => go('intro', { i: 0 })} onHave={() => go('signin')} />; break
+    case 'signin': screen = <SignIn onDone={enter} onBack={back} onCreate={() => go('setup', {}, true)} />; break
     case 'intro':
       screen = (
         <Intro
@@ -35,7 +87,14 @@ export default function App() {
         />
       )
       break
-    case 'setup': screen = <Setup user={state.user} dispatch={dispatch} onNext={() => go('purpose')} onBack={back} />; break
+    case 'setup':
+      screen = (
+        <Setup
+          user={state.user} dispatch={dispatch} session={session} onDone={created}
+          onBack={stack.length > 1 ? back : null} onSignIn={() => go('signin', {}, true)} onSignOut={signOut}
+        />
+      )
+      break
     case 'purpose': screen = <Purpose {...p} onNext={() => go('invite')} onBack={back} />; break
     case 'invite': screen = <Invite {...p} onNext={() => go('allset')} onBack={back} />; break
     case 'allset': screen = <AllSet onOpen={finish} />; break

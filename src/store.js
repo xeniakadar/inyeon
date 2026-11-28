@@ -197,7 +197,8 @@ function reducer(state, a) {
         notifs: [{ id: uid(), who: a.id, text: 'is now one of your people', when: 'Just now', read: true }, ...state.notifs],
       }
     case 'readNotifs': return { ...state, requestsSeen: true, notifs: state.notifs.map((n) => ({ ...n, read: true })) }
-    case 'reset': return seed()
+    // keepUser: start the demo boards over without signing the person out.
+    case 'reset': return a.keepUser ? { ...seed(), user: state.user, onboarded: state.onboarded } : seed()
     default: return state
   }
 }

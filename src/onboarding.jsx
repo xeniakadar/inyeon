@@ -1,6 +1,7 @@
-// Screens 00a–00i: splash, the four intro slides, account, purpose, invite, all set.
+// Screens 00a–00i: splash, the four intro slides, account, sign in, purpose, invite, all set.
 import { useEffect, useRef, useState } from 'react'
 import { FRIENDS, fileToDataUrl, timeIn, toUsername } from './store.js'
+import { createProfile, fetchProfile, friendly, saveAvatar, signIn, signUp } from './account.js'
 import { Art, Avatar, Icon, Logo, StatusBar } from './ui.jsx'
 
 const STEPS = 7
@@ -159,31 +160,88 @@ export function Intro({ index, onNext, onBack, onSkip }) {
 }
 export const INTRO_COUNT = SLIDES.length
 
-export function Setup({ user, dispatch, onNext, onBack }) {
+// Shown for a moment on launch while we check whether someone is already signed in.
+export function Loading() {
+  return (
+    <div className="screen grad grad-live">
+      <Aurora palette="splash" />
+      <StatusBar />
+      <div className="splash-mid"><Logo size={120} color="#1f2128" /></div>
+    </div>
+  )
+}
+
+// Creates the account (email + password), then the profile (name, username, photo).
+// If someone is already signed in but has no profile yet, only the profile half shows.
+export function Setup({ user, dispatch, session, onDone, onBack, onSignIn, onSignOut }) {
   const file = useRef(null)
   const [touched, setTouched] = useState(Boolean(user.username))
+  const [sess, setSess] = useState(session || null)
+  const [password, setPassword] = useState('')
+  const [ageOk, setAgeOk] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [confirm, setConfirm] = useState(false) // true when we are waiting for them to confirm their email
   const pick = async (e) => {
     const f = e.target.files?.[0]
     if (f) dispatch({ type: 'user', patch: { photo: await fileToDataUrl(f, 500) } })
   }
+  const submit = async (e) => {
+    e.preventDefault()
+    if (busy) return
+    setError(''); setBusy(true)
+    try {
+      let s = sess
+      if (!s) {
+        s = await signUp(user.email.trim(), password)
+        if (!s) { setConfirm(true); return }
+        setSess(s)
+      }
+      let profile = await createProfile({ id: s.user.id, name: user.name.trim(), username: user.username })
+      // The photo is optional: if the upload fails they can add it again in Settings.
+      if (user.photo?.startsWith('data:')) { try { profile = await saveAvatar(user.photo) } catch {} }
+      onDone(s, profile)
+    } catch (err) {
+      setError(friendly(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (confirm) {
+    return (
+      <div className="screen grad live grad-setup">
+        <Aurora palette="setup" fade />
+        <StatusBar />
+        <TopBar step={4} />
+        <div className="ob-head">
+          <h2 className="serif">Check your email.</h2>
+          <p>We sent a link to {user.email.trim()}. Open it to confirm your account, then sign in here.</p>
+        </div>
+        <div className="grow" />
+        <div className="foot"><button className="btn dark" onClick={onSignIn}>Sign in</button></div>
+      </div>
+    )
+  }
+
   return (
     <div className="screen grad live grad-setup">
       <Aurora palette="setup" fade />
       <StatusBar />
       <TopBar step={4} onBack={onBack} />
       <div className="ob-head">
-        <h2 className="serif">Let's set you up.</h2>
+        <h2 className="serif">{sess ? 'Finish your profile.' : "Let's set you up."}</h2>
         <p>Your photo walks across your recaps.</p>
       </div>
       <button className="addphoto" onClick={() => file.current.click()}>
         {user.photo ? <img src={user.photo} alt="Your photo" /> : 'Add photo'}
       </button>
       <input ref={file} type="file" accept="image/*" hidden onChange={pick} />
-      <form className="fields" onSubmit={(e) => { e.preventDefault(); onNext() }}>
+      <form className="fields" onSubmit={submit}>
         <div className="fieldlist scroll">
         <label>Your name
           <input
-            value={user.name} placeholder="Celine" autoComplete="given-name"
+            value={user.name} placeholder="Celine" autoComplete="given-name" required maxLength={40}
             // Until you type a username yourself, it follows your name.
             onChange={(e) => dispatch({ type: 'user', patch: { name: e.target.value, ...(touched ? {} : { username: toUsername(e.target.value) }) } })}
           />
@@ -191,19 +249,78 @@ export function Setup({ user, dispatch, onNext, onBack }) {
         <label>Username
           <span className="at">
             <input
-              value={user.username || ''} placeholder="celine" autoComplete="username" autoCapitalize="none" autoCorrect="off" required
+              value={user.username || ''} placeholder="celine" autoComplete="username" autoCapitalize="none" autoCorrect="off" required minLength={2}
               onChange={(e) => { setTouched(true); dispatch({ type: 'user', patch: { username: toUsername(e.target.value) } }) }}
             />
           </span>
         </label>
-        <label>Email
-          <input type="email" value={user.email} placeholder="you@example.com" autoComplete="email" onChange={(e) => dispatch({ type: 'user', patch: { email: e.target.value } })} />
+        {!sess && (
+          <>
+            <label>Email
+              <input type="email" value={user.email} placeholder="you@example.com" autoComplete="email" required onChange={(e) => dispatch({ type: 'user', patch: { email: e.target.value } })} />
+            </label>
+            <label>Password <i>8 characters or more</i>
+              <input type="password" value={password} autoComplete="new-password" required minLength={8} onChange={(e) => setPassword(e.target.value)} />
+            </label>
+          </>
+        )}
+        <label className="check">
+          <input type="checkbox" checked={ageOk} required onChange={(e) => setAgeOk(e.target.checked)} />
+          I'm 13 or older
         </label>
-        <label>Phone <i>optional, so friends can find you</i>
-          <input type="tel" value={user.phone || ''} placeholder="+1 555 010 0199" autoComplete="tel" onChange={(e) => dispatch({ type: 'user', patch: { phone: e.target.value } })} />
-        </label>
+        {error && <p className="formerror" role="alert">{error}</p>}
         </div>
-        <button className="btn dark">Create my account</button>
+        <button className="btn dark" disabled={busy}>{busy ? 'One moment…' : sess ? 'Save my profile' : 'Create my account'}</button>
+        {sess
+          ? onSignOut && <button type="button" className="plain tiny center" onClick={onSignOut}>Sign out</button>
+          : <button type="button" className="plain tiny center" onClick={onSignIn}>I already have an account</button>}
+      </form>
+    </div>
+  )
+}
+
+export function SignIn({ onDone, onBack, onCreate }) {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const submit = async (e) => {
+    e.preventDefault()
+    if (busy) return
+    setError(''); setBusy(true)
+    try {
+      const session = await signIn(email.trim(), password)
+      const profile = await fetchProfile(session.user.id)
+      onDone(session, profile)
+    } catch (err) {
+      setError(friendly(err))
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="screen grad live grad-setup">
+      <Aurora palette="setup" fade />
+      <StatusBar />
+      <div className="ob-top">
+        <button className="plain" onClick={onBack} aria-label="Back"><Icon name="back" /></button>
+        <span className="spacer" /><span className="spacer" />
+      </div>
+      <div className="ob-head">
+        <h2 className="serif">Welcome back.</h2>
+        <p>Your boards are where you left them.</p>
+      </div>
+      <form className="fields signin" onSubmit={submit}>
+        <div className="fieldlist scroll">
+        <label>Email
+          <input type="email" value={email} placeholder="you@example.com" autoComplete="email" required onChange={(e) => setEmail(e.target.value)} />
+        </label>
+        <label>Password
+          <input type="password" value={password} autoComplete="current-password" required onChange={(e) => setPassword(e.target.value)} />
+        </label>
+        {error && <p className="formerror" role="alert">{error}</p>}
+        </div>
+        <button className="btn dark" disabled={busy}>{busy ? 'One moment…' : 'Sign in'}</button>
+        <button type="button" className="plain tiny center" onClick={onCreate}>Create an account</button>
       </form>
     </div>
   )

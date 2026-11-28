@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { MONTH, NEXT_MONTH, TODAY, boardTitle, fileToDataUrl, friend, hasNews, timeIn, uid } from './store.js'
 import { Art, Avatar, DateSticker, Icon, Logo, PinView, StatusBar } from './ui.jsx'
+import { avatarUrl, saveAvatar, signOut } from './account.js'
 
 // Home · Friends · + · Activity · Settings.
 export function BottomNav({ state, go, onPlus, open, closing, dim, current, plusLabel = 'Pin something' }) {
@@ -406,9 +407,21 @@ export function Settings({ state, dispatch, go, back }) {
   const file = useRef(null)
   const { user } = state
   const onBoards = [...new Set(state.boards.flatMap((b) => b.members))]
+  const [photoError, setPhotoError] = useState('')
   const pick = async (e) => {
     const f = e.target.files?.[0]
-    if (f) dispatch({ type: 'user', patch: { photo: await fileToDataUrl(f, 500) } })
+    if (!f) return
+    const before = user.photo
+    const dataUrl = await fileToDataUrl(f, 500)
+    setPhotoError('')
+    dispatch({ type: 'user', patch: { photo: dataUrl } }) // show it straight away, then save it
+    try {
+      const profile = await saveAvatar(dataUrl)
+      dispatch({ type: 'user', patch: { photo: avatarUrl(profile.avatar_path) } })
+    } catch {
+      dispatch({ type: 'user', patch: { photo: before } })
+      setPhotoError("Couldn't save your photo. Check your connection and try again.")
+    }
   }
   return (
     <div className="screen paper">
@@ -422,6 +435,7 @@ export function Settings({ state, dispatch, go, back }) {
           {(user.name || user.username) && <p className="whoami"><b>{user.name}</b>{user.username && <small>@{user.username}</small>}</p>}
           <button className="pill float" onClick={() => file.current.click()}>Change photo</button>
           <input ref={file} type="file" accept="image/*" hidden onChange={pick} />
+          {photoError && <p className="formerror" role="alert">{photoError}</p>}
         </div>
         <span className="caps">ON YOUR BOARDS</span>
         {onBoards.map((m) => {
@@ -433,7 +447,9 @@ export function Settings({ state, dispatch, go, back }) {
             </div>
           )
         })}
-        <button className="plain tiny danger" onClick={() => { dispatch({ type: 'reset' }); go('splash', {}, true) }}>Reset the demo</button>
+        {user.email && <p className="muted signedin">Signed in as {user.email}</p>}
+        <button className="plain tiny danger stack" onClick={signOut}>Sign out</button>
+        <button className="plain tiny danger stack" onClick={() => { dispatch({ type: 'reset', keepUser: true }); go('home') }}>Reset the demo boards</button>
       </div>
     </div>
   )
